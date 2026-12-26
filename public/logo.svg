@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img" aria-label="Mascote koala gamer da KOALA SHOP">
+<defs><linearGradient id="n" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#a855f7"/><stop offset="1" stop-color="#3b82f6"/></linearGradient></defs>
+<circle cx="48" cy="72" r="34" fill="#8b8fa8"/><circle cx="152" cy="72" r="34" fill="#8b8fa8"/>
+<circle cx="48" cy="72" r="19" fill="#d8b4fe"/><circle cx="152" cy="72" r="19" fill="#d8b4fe"/>
+<ellipse cx="100" cy="114" rx="66" ry="60" fill="#a7abc4"/>
+<path d="M36 108C32 20 168 20 164 108" fill="none" stroke="url(#n)" stroke-width="12" stroke-linecap="round"/>
+<rect x="20" y="90" width="28" height="48" rx="13" fill="url(#n)"/><rect x="152" y="90" width="28" height="48" rx="13" fill="url(#n)"/>
+<path d="M34 134q4 34 46 32" fill="none" stroke="#3b82f6" stroke-width="6" stroke-linecap="round"/><circle cx="83" cy="166" r="7" fill="#a855f7"/>
+<circle cx="72" cy="103" r="9" fill="#111026"/><circle cx="128" cy="103" r="9" fill="#111026"/>
+<circle cx="75" cy="100" r="3" fill="#60a5fa"/><circle cx="131" cy="100" r="3" fill="#60a5fa"/>
+<ellipse cx="100" cy="126" rx="19" ry="25" fill="#1c1a33"/><ellipse cx="94" cy="114" rx="5" ry="7" fill="#fff" opacity=".35"/>
+<path d="M82 157q18 10 36 0" fill="none" stroke="#1c1a33" stroke-width="5" stroke-linecap="round"/>
+</svg>
