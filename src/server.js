@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 try { process.loadEnvFile(); } catch {}
 const { db, DATA_DIR } = await import('./db.js');
 const O = await import('./orders.js');
-const mp = await import('./mp.js');
+const pix = await import('./pix.js');
 const { HttpError } = O;
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const PROD = (process.env.BASE_URL || '').startsWith('https://');
@@ -17,7 +17,7 @@ const password = process.env.ADMIN_PASSWORD || '';
 const salt = randomBytes(16);
 const passHash = password.length >= 10 ? scryptSync(password, salt, 64) : null;
 if (!passHash) console.warn('AVISO: defina ADMIN_PASSWORD (mín. 10 caracteres). Painel desativado.');
-if (!mp.pixReady()) console.warn('AVISO: MP_ACCESS_TOKEN não definido. Checkout PIX desativado.');
+if (!pix.pixReady()) console.warn('AVISO: defina PIX_KEY, PIX_NAME e PIX_CITY. Checkout PIX desativado.');
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
 const SEC = {
@@ -58,7 +58,7 @@ function catalog() {
     const final = O.effectivePrice(p);
     return { id: p.id, category: p.category_id, name: p.name, description: p.description, image: p.image, stock: p.stock, featured: !!p.featured, price: final, oldPrice: final < p.price_cents ? p.price_cents : null, sold: sold[p.id] || 0 };
   });
-  return { categories: categories(), products, settings: settings(), pix: mp.pixReady() };
+  return { categories: categories(), products, settings: settings(), pix: pix.pixReady() };
 }
 
 const publicOrder = (o) => ({
@@ -103,8 +103,8 @@ async function admin(req, res, path, method) {
   if (what === 'logout') { db.prepare('DELETE FROM sessions WHERE hash=?').run(sha(cookie(req))); return send(res, 200, {}, { 'Set-Cookie': sessionCookie('', 0) }); }
   if (what === 'data' && method === 'GET') return send(res, 200, {
     products: db.prepare('SELECT * FROM products WHERE deleted=0 ORDER BY category_id,id').all(),
-    categories: categories(), settings: settings(), pix: mp.pixReady(),
-    orders: db.prepare('SELECT * FROM orders ORDER BY id DESC LIMIT 500').all().map((o) => ({ ...publicOrder(o), email: o.email, contact: o.contact, note: o.note, mpId: o.mp_id })),
+    categories: categories(), settings: settings(), pix: pix.pixReady(),
+    orders: db.prepare('SELECT * FROM orders ORDER BY id DESC LIMIT 500').all().map((o) => ({ ...publicOrder(o), contact: o.contact, note: o.note })),
   });
   if (what === 'products' && method === 'POST') {
     const f = { ...productFields(body), stock: stockValue(body.stock) };
@@ -148,17 +148,12 @@ async function admin(req, res, path, method) {
   }
   if (what === 'orders' && method === 'PUT') {
     let o = O.getOrder(id) || fail('Pedido não encontrado.', 404);
-    if (body.action === 'verificar') await O.refresh(o, true);
+    if (body.action === 'pago') O.confirmPayment(id);
     else if (body.action === 'processando' && o.status === 'pago') db.prepare("UPDATE orders SET status='processando', delivery_status='em andamento' WHERE id=?").run(id);
     else if (body.action === 'entregue' && ['pago', 'processando'].includes(o.status)) db.prepare("UPDATE orders SET status='entregue', delivery_status='entregue' WHERE id=?").run(id);
     else if (body.action === 'cancelado' && !['entregue', 'cancelado'].includes(o.status)) {
-      if (o.status === 'aguardando_pagamento' && o.mp_id) {
-        await O.refresh(o, true); o = O.getOrder(id);
-        if (o.status !== 'aguardando_pagamento') fail('O status do pagamento mudou. Atualize a lista.', 409);
-        await mp.cancelPayment(o.mp_id);
-      }
       O.cancel(id, o.payment_status === 'pendente' ? 'cancelado' : o.payment_status,
-        o.payment_status === 'aprovado' ? 'Cancelado após pagamento: faça o reembolso no Mercado Pago.' : '');
+        o.payment_status === 'aprovado' ? 'Cancelado após pagamento: devolva o dinheiro pelo seu banco.' : '');
     } else fail('Mudança de status não permitida.', 409);
     return send(res, 200, {});
   }
@@ -170,20 +165,14 @@ async function handle(req, res) {
   if (path === '/api/catalog' && method === 'GET') return send(res, 200, catalog());
   if (path === '/api/orders' && method === 'POST') {
     limit('order:' + ipOf(req), 10, 10 * 60000);
-    return send(res, 201, publicOrder(await O.createOrder(await readJson(req), ipOf(req))));
+    return send(res, 201, publicOrder(O.createOrder(await readJson(req), ipOf(req))));
   }
-  const m = /^\/api\/orders\/([\w-]{32})$/.exec(path);
-  if (m && method === 'GET') {
+  const m = /^\/api\/orders\/([\w-]{32})(\/paguei)?$/.exec(path);
+  if (m && method === (m[2] ? 'POST' : 'GET')) {
     const find = () => db.prepare('SELECT * FROM orders WHERE token=?').get(m[1]);
     const o = find() || fail('Pedido não encontrado.', 404);
-    if (o.status === 'aguardando_pagamento') await O.refresh(o);
+    if (m[2]) { await readJson(req); O.reportPaid(o.id); }
     return send(res, 200, publicOrder(find()));
-  }
-  if (path === '/api/webhook/mercadopago' && method === 'POST') {
-    const dataId = url.searchParams.get('data.id');
-    if (!dataId || !mp.validSignature(req.headers, dataId)) fail('Assinatura inválida.', 401);
-    O.applyPayment(await mp.getPayment(dataId)); // erro aqui => o Mercado Pago reenvia
-    return send(res, 200, {});
   }
   if (path.startsWith('/api/admin/')) return admin(req, res, path, method);
   if (path.startsWith('/api/') || !['GET', 'HEAD'].includes(method)) fail('Não encontrado.', 404);
@@ -200,5 +189,5 @@ export const server = http.createServer((req, res) => handle(req, res).catch((e)
   if (!(e instanceof HttpError)) console.error(e);
   if (!res.headersSent) send(res, e.status || 500, { error: e instanceof HttpError ? e.message : 'Erro interno.' });
 }));
-setInterval(() => O.sweep().catch(console.error), 60000).unref();
+setInterval(() => { try { O.sweep(); } catch (e) { console.error(e); } }, 60000).unref();
 server.listen(Number(process.env.PORT ?? 3000), () => console.log('KOALA SHOP na porta ' + server.address().port));

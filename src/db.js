@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS orders(
   customer TEXT NOT NULL, roblox TEXT NOT NULL, email TEXT NOT NULL, contact TEXT NOT NULL DEFAULT '',
   total_cents INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'aguardando_pagamento',
   payment_status TEXT NOT NULL DEFAULT 'pendente', delivery_status TEXT NOT NULL DEFAULT 'pendente',
-  mp_id TEXT, qr_code TEXT, qr_base64 TEXT, reserved INTEGER NOT NULL DEFAULT 1,
+  qr_code TEXT, qr_base64 TEXT, reserved INTEGER NOT NULL DEFAULT 1,
   note TEXT NOT NULL DEFAULT '', ip TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS order_items(
   order_id INTEGER NOT NULL REFERENCES orders(id), product_id INTEGER NOT NULL REFERENCES products(id),

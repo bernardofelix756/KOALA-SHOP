@@ -1,10 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { db, tx } from './db.js';
-import * as mp from './mp.js';
+import * as pix from './pix.js';
 
 export class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 const fail = (msg, s = 400) => { throw new HttpError(s, msg); };
-const PIX_MINUTES = 31;
+const PIX_MINUTES = 60;
 
 export const effectivePrice = (p) =>
   p.promo_cents && p.promo_cents < p.price_cents && (!p.promo_until || p.promo_until > new Date().toISOString())
@@ -29,9 +29,9 @@ export function cancel(id, paymentStatus, note = '') {
   });
 }
 
-export async function createOrder(body, ip) {
+export function createOrder(body, ip) {
   const text = (v, max) => String(v ?? '').trim().slice(0, max);
-  const customer = text(body.customer, 80), roblox = text(body.roblox, 20), email = text(body.email, 120), contact = text(body.contact, 60);
+  const customer = text(body.customer, 80), roblox = text(body.roblox, 20), contact = text(body.contact, 60);
   const key = text(body.idemKey, 64);
   if (!/^[\w-]{16,64}$/.test(key)) fail('Pedido inválido. Recarregue a página.');
   const repeated = db.prepare('SELECT * FROM orders WHERE idem_key=?').get(key);
@@ -39,9 +39,8 @@ export async function createOrder(body, ip) {
 
   if (customer.length < 3) fail('Informe seu nome.');
   if (!/^(?!_)(?!.*_$)[A-Za-z0-9_]{3,20}$/.test(roblox)) fail('Usuário do Roblox inválido.');
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('E-mail inválido.');
   if (body.payment !== 'pix') fail('Forma de pagamento inválida.');
-  if (!mp.pixReady()) fail('Pagamento PIX indisponível no momento. Fale com o suporte.', 503);
+  if (!pix.pixReady()) fail('Pagamento PIX indisponível no momento. Fale com o suporte.', 503);
   if (!Array.isArray(body.items) || !body.items.length || body.items.length > 50) fail('Carrinho vazio ou inválido.');
   if (db.prepare("SELECT COUNT(*) n FROM orders WHERE ip=? AND status='aguardando_pagamento'").get(ip).n >= 3)
     fail('Você já tem 3 pedidos aguardando pagamento. Pague ou aguarde expirar.', 429);
@@ -65,73 +64,41 @@ export async function createOrder(body, ip) {
     if (Number.isInteger(body.expectedTotal) && body.expectedTotal !== total) fail('Os preços mudaram. Revise o carrinho.', 409);
     const now = Date.now();
     const oid = Number(db.prepare('INSERT INTO orders(token,idem_key,customer,roblox,email,contact,total_cents,ip,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
-      .run(randomBytes(24).toString('base64url'), key, customer, roblox, email, contact, total, ip,
+      .run(randomBytes(24).toString('base64url'), key, customer, roblox, '', contact, total, ip,
         new Date(now).toISOString(), new Date(now + PIX_MINUTES * 60000).toISOString()).lastInsertRowid);
     for (const l of lines) db.prepare('INSERT INTO order_items(order_id,product_id,name,price_cents,qty) VALUES(?,?,?,?,?)').run(oid, ...l);
     return oid;
   });
 
-  try {
-    const pay = await mp.createPix(getOrder(id));
-    const d = pay.point_of_interaction?.transaction_data;
-    if (!d?.qr_code) throw new Error('resposta sem QR Code');
-    db.prepare('UPDATE orders SET mp_id=?, qr_code=?, qr_base64=? WHERE id=?').run(String(pay.id), d.qr_code, d.qr_code_base64 || '', id);
-  } catch (e) {
-    console.error('Falha ao criar PIX:', e.message);
-    cancel(id, 'erro', 'Falha ao gerar o PIX');
-    fail('Não foi possível gerar o PIX. Tente novamente.', 502);
-  }
+  const p = pix.createPix(id, getOrder(id).total_cents);
+  db.prepare('UPDATE orders SET qr_code=?, qr_base64=? WHERE id=?').run(p.code, p.image, id);
   return getOrder(id);
 }
 
-// Única porta de entrada para "pagamento aprovado": dados consultados direto no Mercado Pago.
-export function applyPayment(pay) {
+// O cliente avisa que pagou: o pedido para de expirar, mas NÃO é aprovado.
+export function reportPaid(id) {
+  db.prepare("UPDATE orders SET payment_status='em análise' WHERE id=? AND status='aguardando_pagamento'").run(id);
+}
+
+// Só o administrador, depois de conferir o extrato do banco.
+export function confirmPayment(id) {
   tx(() => {
-    const o = getOrder(Number(pay.external_reference));
-    if (!o || String(pay.id) !== o.mp_id) return;
-    if (pay.status === 'approved') {
-      if (o.payment_status === 'aprovado' || o.payment_status === 'divergente') return;
-      if (Math.round(pay.transaction_amount * 100) !== o.total_cents || (pay.currency_id && pay.currency_id !== 'BRL')) {
-        db.prepare("UPDATE orders SET payment_status='divergente', note='Valor pago diferente do pedido. Verifique no Mercado Pago.' WHERE id=?").run(o.id);
-        return;
+    const o = getOrder(id);
+    const lateOk = o?.status === 'cancelado' && o.payment_status === 'expirado';
+    if (!o || (o.status !== 'aguardando_pagamento' && !lateOk)) fail('Este pedido não pode ser confirmado.', 409);
+    if (!o.reserved) {
+      for (const i of itemsOf(id)) {
+        const r = db.prepare('UPDATE products SET stock=stock-? WHERE id=? AND stock>=?').run(i.qty, i.product_id, i.qty);
+        if (!r.changes) fail(`Sem estoque de ${i.name}. Ajuste o estoque ou devolva o dinheiro.`, 409);
       }
-      let note = o.note;
-      if (!o.reserved) { // pago depois de expirar/cancelar
-        const items = itemsOf(o.id);
-        const ok = items.every((i) => db.prepare('SELECT stock FROM products WHERE id=?').get(i.product_id).stock >= i.qty);
-        if (ok) for (const i of items) db.prepare('UPDATE products SET stock=stock-? WHERE id=?').run(i.qty, i.product_id);
-        note = ok ? 'Pago após o cancelamento; estoque reservado novamente.' : 'PAGO SEM ESTOQUE: combine a entrega ou faça o reembolso.';
-        db.prepare('UPDATE orders SET reserved=? WHERE id=?').run(ok ? 1 : 0, o.id);
-      }
-      db.prepare("UPDATE orders SET status='pago', payment_status='aprovado', delivery_status='pendente', note=? WHERE id=?").run(note, o.id);
-    } else if (['cancelled', 'rejected', 'refunded', 'charged_back'].includes(pay.status)) {
-      const ps = ['refunded', 'charged_back'].includes(pay.status) ? 'estornado' : 'cancelado';
-      if (o.status === 'entregue') { db.prepare('UPDATE orders SET payment_status=? WHERE id=?').run(ps, o.id); return; }
-      if (o.status !== 'cancelado') release(o);
-      db.prepare("UPDATE orders SET status='cancelado', payment_status=?, delivery_status='cancelada' WHERE id=?").run(ps, o.id);
+      db.prepare('UPDATE orders SET reserved=1 WHERE id=?').run(id);
     }
+    db.prepare("UPDATE orders SET status='pago', payment_status='aprovado', delivery_status='pendente' WHERE id=?").run(id);
   });
 }
 
-const lastCheck = new Map();
-export async function refresh(o, force = false) {
-  if (!o?.mp_id || !mp.pixReady()) return;
-  if (!force && Date.now() - (lastCheck.get(o.id) || 0) < 8000) return;
-  lastCheck.set(o.id, Date.now());
-  try { applyPayment(await mp.getPayment(o.mp_id)); } catch (e) { console.error('Consulta de pagamento:', e.message); }
-}
-
-// Expira pedidos não pagos e devolve o estoque (consultando o pagamento antes).
-export async function sweep() {
-  const late = db.prepare("SELECT * FROM orders WHERE status='aguardando_pagamento' AND expires_at<?").all(new Date().toISOString());
-  for (const o of late) {
-    if (o.mp_id) {
-      try {
-        applyPayment(await mp.getPayment(o.mp_id));
-        if (getOrder(o.id).status !== 'aguardando_pagamento') continue;
-        await mp.cancelPayment(o.mp_id);
-      } catch (e) { console.error('Expiração adiada:', e.message); continue; }
-    }
-    cancel(o.id, 'expirado');
-  }
+// Expira pedidos sem aviso de pagamento e devolve o estoque.
+export function sweep() {
+  const late = db.prepare("SELECT id FROM orders WHERE status='aguardando_pagamento' AND payment_status='pendente' AND expires_at<?").all(new Date().toISOString());
+  for (const o of late) cancel(o.id, 'expirado');
 }

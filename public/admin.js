@@ -36,7 +36,7 @@ const productForm = (p = {}) => `<form class="stack" data-product="${p.id || ''}
 
 const orderActions = (o) => {
   const a = [];
-  if (o.mpId) a.push(['verificar', 'Consultar pagamento']);
+  if (o.status === 'aguardando_pagamento' || (o.status === 'cancelado' && o.payment === 'expirado')) a.push(['pago', 'Confirmar pagamento recebido']);
   if (o.status === 'pago') a.push(['processando', 'Em processamento']);
   if (['pago', 'processando'].includes(o.status)) a.push(['entregue', 'Marcar entregue']);
   if (!['entregue', 'cancelado'].includes(o.status)) a.push(['cancelado', 'Cancelar']);
@@ -45,9 +45,9 @@ const orderActions = (o) => {
 
 const views = {
   orders: () => data.orders.map((o) => `<div class="box stack"><b>#${o.id} · ${STATUS[o.status]} · R$ ${money(o.total)}</b>
-<div>${esc(o.customer)} · Roblox: <b>${esc(o.roblox)}</b><br>${esc(o.contact)} · ${esc(o.email)}</div>
+<div>${esc(o.customer)} · Roblox: <b>${esc(o.roblox)}</b><br>${esc(o.contact)}</div>
 <div>${o.items.map((i) => `${i.qty}× ${esc(i.name)}`).join('<br>')}</div>
-<div class="mut">${new Date(o.createdAt).toLocaleString('pt-BR')} · pagamento: ${esc(o.payment)} · entrega: ${esc(o.delivery)}${o.mpId ? ' · MP ' + esc(o.mpId) : ''}</div>
+<div class="mut">${new Date(o.createdAt).toLocaleString('pt-BR')} · pagamento: ${esc(o.payment)} · entrega: ${esc(o.delivery)}</div>
 ${o.note ? `<div class="err">${esc(o.note)}</div>` : ''}<div class="row">${orderActions(o)}</div></div>`).join('') || '<p>Nenhum pedido ainda.</p>',
   products: () => `<details class="box"><summary>➕ Adicionar produto</summary>${productForm()}</details>` + data.products.map((p) =>
     `<details class="box"><summary>${esc(p.name)} — ${p.price_cents ? 'R$ ' + money(p.price_cents) : 'sem preço'} · estoque ${p.stock}${p.active ? '' : ' · oculto'}</summary>${productForm(p)}</details>`).join(''),
@@ -57,7 +57,7 @@ ${o.note ? `<div class="err">${esc(o.note)}</div>` : ''}<div class="row">${order
     .map(([k, t]) => `<label>${t}<input name="${k}" value="${esc(data.settings[k])}"></label>`).join('')}<button class="btn">Salvar</button></form>`,
 };
 function render() {
-  $('#app').innerHTML = `${data.pix ? '' : '<p class="err">PIX desativado: configure MP_ACCESS_TOKEN.</p>'}<div class="row">${[['orders', 'Pedidos'], ['products', 'Produtos'], ['categories', 'Categorias'], ['settings', 'Loja']]
+  $('#app').innerHTML = `${data.pix ? '' : '<p class="err">PIX desativado: configure PIX_KEY, PIX_NAME e PIX_CITY.</p>'}<div class="row">${[['orders', 'Pedidos'], ['products', 'Produtos'], ['categories', 'Categorias'], ['settings', 'Loja']]
     .map(([k, t]) => `<button class="btn ${k === tab ? '' : 'ghost'}" data-tab="${k}">${t}</button>`).join('')}<button class="btn ghost" data-tab="refresh">↻</button><button class="btn ghost" data-tab="logout">Sair</button></div><h2></h2><div class="stack">${views[tab]()}</div>`;
 }
 addEventListener('click', async (e) => {
@@ -68,7 +68,7 @@ addEventListener('click', async (e) => {
     if (t.dataset.tab === 'refresh') return load();
     if (t.dataset.tab) { tab = t.dataset.tab; return render(); }
     if (t.dataset.del) { if (!confirm('Excluir?')) return; await api(t.dataset.del, 'DELETE'); }
-    else { if (t.dataset.action === 'cancelado' && !confirm('Cancelar este pedido?')) return; await api('orders/' + t.dataset.order, 'PUT', { action: t.dataset.action }); }
+    else { if (t.dataset.action === 'pago' && !confirm('Você viu o dinheiro no extrato do banco? Não confie só no comprovante.')) return; if (t.dataset.action === 'cancelado' && !confirm('Cancelar este pedido?')) return; await api('orders/' + t.dataset.order, 'PUT', { action: t.dataset.action }); }
     toast('Feito'); load();
   } catch (err) { toast(err.message); }
 });

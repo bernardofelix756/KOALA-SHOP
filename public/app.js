@@ -61,9 +61,8 @@ function checkout() {
 <div class="box">${lines().map(({ p, qty }) => `<div>${qty}× ${esc(p.name)} — ${brl(p.price * qty)}</div>`).join('')}<div class="price">Total: ${brl(total())}</div></div>
 <label>Nome do cliente<input name="customer" required minlength="3" maxlength="80" autocomplete="name"></label>
 <label>Usuário do Roblox<input name="roblox" required minlength="3" maxlength="20" pattern="[A-Za-z0-9_]+" autocapitalize="off"></label>
-<label>E-mail (exigido pelo PIX)<input name="email" type="email" required autocomplete="email"></label>
 <label>WhatsApp ou Discord para a entrega<input name="contact" required maxlength="60"></label>
-<label>Forma de pagamento<select name="payment"><option value="pix">PIX (Mercado Pago)</option></select></label>
+<label>Forma de pagamento<select name="payment"><option value="pix">PIX</option></select></label>
 <p class="err" id="err">${data.pix ? '' : 'O PIX ainda não está disponível. Fale com o suporte.'}</p>
 <button class="btn" ${data.pix ? '' : 'disabled'}>Gerar PIX</button></form>`;
 }
@@ -77,11 +76,12 @@ async function orderView(token) {
 <div><b>${STATUS[o.status]}</b></div><div>Pagamento: ${esc(o.payment)} · Entrega: ${esc(o.delivery)}</div>
 <div class="mut">${new Date(o.createdAt).toLocaleString('pt-BR')} · ${esc(o.customer)} · Roblox: ${esc(o.roblox)}</div>
 ${o.items.map((i) => `<div>${i.qty}× ${esc(i.name)} — ${brl(i.price_cents * i.qty)}</div>`).join('')}<div class="price">Total: ${brl(o.total)}</div></div>
-${o.qrCode ? `<div class="box stack">${o.qrImage ? `<img class="qr" src="data:image/png;base64,${esc(o.qrImage)}" alt="QR Code PIX">` : ''}
+${o.qrCode ? `<div class="box stack">${o.qrImage ? `<img class="qr" src="${esc(o.qrImage)}" alt="QR Code PIX">` : ''}
 <label>PIX copia e cola<textarea id="pix" rows="4" readonly>${esc(o.qrCode)}</textarea></label><button class="btn" id="copy">Copiar código PIX</button>
-<p class="mut">Pague até ${new Date(o.expiresAt).toLocaleTimeString('pt-BR')}. Esta tela atualiza sozinha.</p></div>` : ''}
+<p class="mut">Pague até ${new Date(o.expiresAt).toLocaleTimeString('pt-BR')}. O pagamento é conferido manualmente pela loja.</p>
+${o.payment === 'em análise' ? '<p><b>Aviso recebido. Estamos conferindo seu pagamento.</b></p>' : `<button class="btn ghost" data-paid="${esc(o.token)}">Já paguei</button>`}</div>` : ''}
 <p class="mut">Guarde o endereço desta página para acompanhar seu pedido.</p><button class="btn ghost" data-support>Falar com o suporte</button></div>`;
-  if (!['entregue', 'cancelado'].includes(o.status)) timer = setTimeout(() => orderView(token), 6000);
+  if (!['entregue', 'cancelado'].includes(o.status)) timer = setTimeout(() => orderView(token), 15000);
 }
 
 function render() {
@@ -104,10 +104,11 @@ ${s.whatsapp || s.discord ? '' : '<p class="mut">Canais de atendimento em config
 }
 
 addEventListener('click', (e) => {
-  const t = e.target.closest('[data-add],[data-q],[data-rm],[data-support],#copy');
+  const t = e.target.closest('[data-add],[data-q],[data-rm],[data-support],[data-paid],#copy');
   if (!t) return;
   if (t.hasAttribute('data-support')) { e.preventDefault(); return $('#suporte').scrollIntoView({ behavior: 'smooth' }); }
   if (t.id === 'copy') { const a = $('#pix'); a.select(); (navigator.clipboard?.writeText(a.value) ?? Promise.reject()).catch(() => document.execCommand('copy')); return toast('Código copiado'); }
+  if (t.dataset.paid) { api(`/api/orders/${t.dataset.paid}/paguei`, {}).then(render).catch((x) => toast(x.message)); return; }
   if (t.dataset.add) {
     const p = product(t.dataset.add), n = cart[p.id] || 0;
     if (n >= Math.min(p.stock, 100)) return toast('Limite do estoque atingido');
